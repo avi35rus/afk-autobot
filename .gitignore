@@ -1,0 +1,8 @@
+src/__pycache__
+screenshots
+dist/
+build/
+*.spec.bak
+*.log
+
+/venv

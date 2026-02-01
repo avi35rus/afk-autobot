@@ -1,0 +1,16 @@
+adbauto==1.0.9
+adbutils==2.12.0
+av==16.1.0
+certifi==2026.1.4
+charset-normalizer==3.4.4
+decorator==5.2.1
+deprecation==2.1.0
+idna==3.11
+numpy==2.4.1
+opencv-python==4.13.0.90
+packaging==26.0
+pillow==12.1.0
+requests==2.32.5
+retry2==0.9.5
+ttkbootstrap==1.20.1
+urllib3==2.6.3
