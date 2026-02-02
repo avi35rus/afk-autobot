@@ -1,41 +1,71 @@
 import time
 import random
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 from src.driver import ADBDriver
 from src.vision import Vision
 
 
 class AFKBot:
-    """Класс, отвечающий за игровую логику и управление устройством"""
+    """
+    Класс, отвечающий за игровую логику.
+    """
 
-    NAV_Y = 1835
-    NAV_BUTTONS = {
-        "ranhorn": 90,
-        "forest": 270,
-        "campaign": 450,
-        "expedition": 630,
-        "heroes": 810,
-        "guild": 990,
+    NAV_REGISTRY = {
+        "ranhorn": {"img": "ranhorn_active.png", "x": 90, "y": 1835},
+        "forest": {"img": "forest_active.png", "x": 270, "y": 1835},
+        "campaign": {"img": "campaign_active.png", "x": 450, "y": 1835},
+        "expedition": {"img": "expedition_active.png", "x": 630, "y": 1835},
+        "heroes": {"img": "heroes_active.png", "x": 810, "y": 1835},
+        "guild": {"img": "guild_active.png", "x": 990, "y": 1835},
+    }
+
+    COMBAT_REGISTRY = {
+        "ui_banner_anchor": {"img": "ui_banner_anchor.png", "thresh": 0.90},
+        "ui_button_gift": {"img": "ui_button_gift.png", "thresh": 0.95},
+        "ui_button_start": {"img": "ui_button_start.png", "thresh": 0.72},
+        "ui_button_battle": {"img": "ui_button_battle.png", "thresh": 0.85},
+        "ui_button_battle_auto": {"img": "ui_button_battle_auto.png", "thresh": 0.85},
+        "ui_button_confirm": {"img": "ui_button_confirm.png", "thresh": 0.85},
+        "ui_button_confirm_auto": {"img": "ui_button_confirm_auto.png", "thresh": 0.85},
+        "ui_button_next": {"img": "ui_button_next.png", "thresh": 0.85},
+        "ui_button_retry": {"img": "ui_button_retry.png", "thresh": 0.85},
+        "ui_prompt_continue": {"img": "ui_prompt_continue.png", "thresh": 0.75},
+        "ui_prompt_continue_auto": {
+            "img": "ui_prompt_continue_auto.png",
+            "thresh": 0.75,
+        },
+    }
+
+    POS_REGISTRY = {
+        "global_close_zone": {"x": 900, "y": 1700},
     }
 
     def __init__(self, log_callback, on_status_change):
         self.driver = ADBDriver()
         self.vision = Vision()
-        self.log = log_callback  # Функция для отправки логов в UI
-        self.on_status_change = on_status_change  # Функция для управления кнопками UI
+        self.log = log_callback
+        self.on_status_change = on_status_change
 
         self.stop_event = Event()
         self.worker_thread = None
+        self.device_lock = Lock()
+        self.click_history = {}
 
-        # Запускаем фоновый менеджер связи сразу при создании
+        self.last_click_time = {}
+
+        # ПЕРЕКЛЮЧИЛ НА НОВУЮ ТАСКУ ДЛЯ ТЕСТА
+        self.current_task = self.task_auto_push
+
         Thread(target=self._connection_manager, daemon=True).start()
 
-    # --- МЕНЕДЖЕР СВЯЗИ ---
+    # --- МЕНЕДЖЕР СВЯЗИ (без изменений) ---
     def _connection_manager(self):
         while True:
             is_running = self.worker_thread and self.worker_thread.is_alive()
+            with self.device_lock:
+                device_connected = self.driver.device is not None
 
-            if not self.driver.device:
+            if not device_connected:
                 if self.driver.connect():
                     self.log("ADB: Связь установлена", "SUCCESS")
                     self.on_status_change(True, is_running)
@@ -43,99 +73,184 @@ class AFKBot:
                     self.on_status_change(False, is_running)
             else:
                 try:
-                    self.driver.device.shell("echo 1")
+                    with self.device_lock:
+                        if self.driver.device:
+                            self.driver.device.shell("echo 1")
                     self.on_status_change(True, is_running)
-                except:
-                    self.log("ADB: Связь потеряна", "ERROR")
-                    self.driver.device = None
+                except Exception:
+                    self.log("ADB: Связь потеряна (Ping timeout)", "ERROR")
+                    with self.device_lock:
+                        self.driver.device = None
                     self.on_status_change(False, is_running)
             time.sleep(5)
 
-    # --- УПРАВЛЕНИЕ ---
     def start_loop(self):
+        if self.worker_thread and self.worker_thread.is_alive():
+            return
         self.stop_event.clear()
         self.worker_thread = Thread(target=self._main_loop, daemon=True)
         self.worker_thread.start()
+
         self.log("Бот запущен", "SUCCESS")
 
     def stop_loop(self):
         self.stop_event.set()
         self.log("Остановка...", "WARNING")
 
-    # --- ЛОГИКА (ГЛАВНЫЙ ЦИКЛ) ---
     def _main_loop(self):
         try:
             self.log("Загрузка ассетов...", "INFO")
-            self._load_assets()
+            if not self._load_assets():
+                self.log("Критическая ошибка: не все ассеты загружены", "ERROR")
+                return
 
             while not self.stop_event.is_set():
-                img = self.driver.get_screenshot()
+                with self.device_lock:
+                    if not self.driver.device:
+                        time.sleep(1)
+                        continue
+                    img = self.driver.get_screenshot()
+
                 if img is None:
-                    time.sleep(2)
+                    time.sleep(0.5)
                     continue
 
-                state = self._get_state(img)
-                self.log(f"ЭКРАН: {state.upper()}", "INFO")
+                if self.vision.find_template(img, "ui_banner_anchor"):
+                    self.log("МАГАЗИН: Обнаружен оффер", "WARNING")
+                    self._quick_collect_free_gifts(img)
+                    continue
 
-                if state == "campaign":
-                    self.push_campaign(img)
-                elif state != "unknown":
-                    self.navigate("campaign")
+                if self.current_task:
+                    self.current_task(img)
 
-                if self.stop_event.wait(random.uniform(2.0, 3.0)):
+                if self.stop_event.wait(0.01):
                     break
 
         except Exception as e:
-            self.log(f"Ошибка в цикле: {e}", "ERROR")
+            self.log(f"Ошибка в главном цикле: {e}", "ERROR")
+            import traceback
 
-    # --- ДЕЙСТВИЯ ---
-    def push_campaign(self, img):
-        # 1. Битва
-        if pos := self.vision.find_template(img, "battle_btn", threshold=0.85):
-            self.click(pos[0], pos[1], "BATTLE")
+            traceback.print_exc()
+        finally:
+            self.log("Бот остановлен", "INFO")
+
+    # --- ЗАДАЧИ ---
+
+    def task_push_campaign(self, img):
+        state = self._get_state(img)
+        if state in self.NAV_REGISTRY and state != "campaign":
+            self.log(f"Навигация: идем в CAMPAIGN", "TASK")
+            self.navigate("campaign")
             return
 
-        # 2. Вызов
-        if pos := self.vision.find_template(img, "challenge_btn", threshold=0.85):
-            self.click(pos[0], pos[1], "CHALLENGE")
+        priority = [
+            "ui_button_start",
+            "ui_button_next",
+            "ui_button_retry",
+            "ui_prompt_continue",
+            "ui_button_battle",
+            "ui_button_confirm",
+        ]
+        self._execute_combat_sequence(img, priority)
+
+    def task_auto_push(self, img):
+        state = self._get_state(img)
+        if state in self.NAV_REGISTRY and state != "campaign":
+            self.log(f"Навигация: идем в CAMPAIGN", "TASK")
+            self.navigate("campaign")
             return
 
-        # 3. Старт (анимированная кнопка)
-        if pos := self.vision.find_template(img, "start_battle", threshold=0.75):
-            self.click(pos[0], pos[1], "START")
-            return
+        priority = [
+            "ui_button_start",
+            "ui_button_next",
+            "ui_button_retry",
+            "ui_prompt_continue",
+            "ui_prompt_continue_auto",
+            "ui_button_battle_auto",
+            "ui_prompt_continue",
+            "ui_button_confirm",
+            "ui_button_confirm_auto",
+        ]
+
+        self._execute_combat_sequence(img, priority)
+
+    # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ (без изменений) ---
+
+    def _execute_combat_sequence(self, img, priority_list):
+        current_time = time.time()
+
+        for name in priority_list:
+            params = self.COMBAT_REGISTRY.get(name)
+            if not params:
+                continue
+
+            # --- 1. ПРОВЕРКА КУЛДАУНА (ЖЕСТКИЕ 4 СЕКУНДЫ) ---
+            last_click = self.last_click_time.get(name, 0)
+
+            # Если с момента последнего клика прошло меньше 4 сек -> пропускаем
+            if current_time - last_click < 4.0:
+                continue
+
+            # --- 2. ПОИСК И КЛИК ---
+            pos = self.vision.find_template(img, name, threshold=params["thresh"])
+            if pos:
+                self.click(pos[0], pos[1], name.upper())
+                # Запоминаем время клика
+                self.last_click_time[name] = current_time
+                return True
+        return False
+
+    def _quick_collect_free_gifts(self, img):
+        gift_positions = self.vision.find_all_templates(
+            img, "ui_button_gift", threshold=0.95
+        )
+        if gift_positions:
+            for x, y in gift_positions:
+                coord_key = (x // 20, y // 20)
+                if self.click_history.get(coord_key, 0) < 1:
+                    self.click(x, y, "GIFT")
+                    self.click_history[coord_key] = 1
+                    time.sleep(0.4)
+        self.log("Закрываю окно оффера", "INFO")
+        self.click_static("global_close_zone")
+        self.click_history.clear()
+        time.sleep(0.8)
 
     def navigate(self, target):
-        if target in self.NAV_BUTTONS:
-            self.click(self.NAV_BUTTONS[target], self.NAV_Y, target.upper())
+        btn = self.NAV_REGISTRY.get(target)
+        if btn:
+            self.click(btn["x"], btn["y"], target.upper())
+
+    def click_static(self, pos_name):
+        coords = self.POS_REGISTRY.get(pos_name)
+        if coords:
+            self.click(coords["x"], coords["y"], pos_name.upper())
 
     def click(self, x, y, label):
-        if not self.driver.device:
-            return
+        fx, fy = x + random.randint(-5, 5), y + random.randint(-5, 5)
+        duration = random.randint(40, 80)
+        with self.device_lock:
+            if not self.driver.device:
+                return
+            try:
+                self.driver.device.shell(f"input swipe {fx} {fy} {fx} {fy} {duration}")
+            except Exception as e:
+                self.log(f"Ошибка клика: {e}", "ERROR")
+                self.driver.device = None
 
-        fx = x + random.randint(-10, 10)
-        fy = y + random.randint(-10, 10)
-
-        self.log(f"TAP [{label}]: {fx},{fy}", "INFO")
-        try:
-            self.driver.device.shell(
-                f"input swipe {fx} {fy} {fx} {fy} {random.randint(50, 150)}"
-            )
-            time.sleep(random.uniform(0.6, 1.0))
-        except:
-            self.driver.device = None
-
-    # --- ВСПОМОГАТЕЛЬНЫЕ ---
     def _load_assets(self):
-        for s in self.NAV_BUTTONS.keys():
-            self.vision.load_template(s, f"{s}_active.png")
-
-        # Загрузка боевых кнопок
-        for name in ["battle_btn", "challenge_btn", "start_battle"]:
-            self.vision.load_template(name, f"{name}.png")
+        all_assets = {**self.NAV_REGISTRY, **self.COMBAT_REGISTRY}
+        missing = []
+        for key, data in all_assets.items():
+            if not self.vision.load_template(key, data["img"]):
+                missing.append(data["img"])
+        if missing:
+            self.log(f"Отсутствуют файлы: {', '.join(missing)}", "ERROR")
+            return False
+        return True
 
     def _get_state(self, img):
-        for s in self.NAV_BUTTONS.keys():
-            if self.vision.find_template(img, s, threshold=0.93):
-                return s
+        for key in self.NAV_REGISTRY.keys():
+            if self.vision.find_template(img, key, threshold=0.93):
+                return key
         return "unknown"

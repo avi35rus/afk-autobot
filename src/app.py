@@ -14,7 +14,7 @@ class BotApp:
         self.master = master
         self._build_ui()
 
-        # Инициализируем бота и передаем ему методы UI для обратной связи
+        # Инициализируем бота
         self.bot = AFKBot(
             log_callback=self.log, on_status_change=self.update_buttons_state
         )
@@ -29,10 +29,21 @@ class BotApp:
         self.sidebar = tb.Frame(self.main_container, width=200)
         self.sidebar.pack(side=LEFT, fill=Y, padx=(0, 10))
 
-        # Секция управления
+        # === Секция управления ===
         tb.Label(
             self.sidebar, text="АВТОМАТИЗАЦИЯ", font=("Helvetica", 10, "bold")
-        ).pack(pady=(0, 10))
+        ).pack(pady=(0, 5))
+
+        self.mode_var = tb.StringVar(value="Авто-бой")
+        self.combo_mode = tb.Combobox(
+            self.sidebar,
+            textvariable=self.mode_var,
+            values=["Бой", "Авто-бой"],
+            state="readonly",
+            bootstyle="primary",
+        )
+        self.combo_mode.pack(pady=(0, 10), fill=X)
+        self.combo_mode.bind("<<ComboboxSelected>>", self.on_mode_change)
 
         self.btn_start = tb.Button(
             self.sidebar,
@@ -56,7 +67,7 @@ class BotApp:
 
         tb.Separator(self.sidebar).pack(fill=X, pady=15)
 
-        # Секция навигации
+        # === Секция навигации ===
         tb.Label(
             self.sidebar, text="РУЧНОЙ РЕЖИМ", font=("Helvetica", 10, "bold")
         ).pack(pady=(0, 10))
@@ -84,6 +95,8 @@ class BotApp:
         self.btn_heroes.pack(pady=5)
 
         tb.Separator(self.sidebar).pack(fill=X, pady=15)
+
+        # Скриншот
         tb.Button(
             self.sidebar,
             text="СКРИНШОТ",
@@ -107,42 +120,53 @@ class BotApp:
         t.tag_config("ERROR", foreground="#f44747")
         t.tag_config("WARNING", foreground="#ce9178")
         t.tag_config("INFO", foreground="#569cd6")
+        t.tag_config("TASK", foreground="#c586c0")  # Цвет для смены задач
 
-    # --- СВЯЗУЮЩИЕ МЕТОДЫ ---
+    # --- ЛОГИКА ---
+
+    def on_mode_change(self, event):
+        """Обработка смены режима в выпадающем списке"""
+        selected = self.mode_var.get()
+        if selected == "Кампания (Manual)":
+            self.bot.current_task = self.bot.task_push_campaign
+            self.log("Режим изменен: Одиночные бои", "TASK")
+        elif selected == "Авто-пуш (Native)":
+            self.bot.current_task = self.bot.task_auto_push
+            self.log("Режим изменен: Нативный автобой", "TASK")
 
     def on_start(self):
         self.btn_start.configure(state=DISABLED)
         self.btn_stop.configure(state=NORMAL)
+        self.combo_mode.configure(
+            state=DISABLED
+        )  # Блокируем выбор режима во время работы
         self.bot.start_loop()
 
     def on_stop(self):
         self.btn_start.configure(state=NORMAL)
         self.btn_stop.configure(state=DISABLED)
+        self.combo_mode.configure(state="readonly")  # Разблокируем
         self.bot.stop_loop()
 
     def update_buttons_state(self, is_connected, is_running):
-        """Этот метод вызывает БОТ из другого потока, поэтому используем .after"""
-
         def _update():
             state = NORMAL if is_connected else DISABLED
-
-            # Навигация доступна, если есть связь
             self.btn_camp.configure(state=state)
             self.btn_heroes.configure(state=state)
 
-            # Старт доступен, если есть связь И бот не запущен
             if is_connected and not is_running:
                 self.btn_start.configure(state=NORMAL)
+                self.combo_mode.configure(state="readonly")
             else:
                 self.btn_start.configure(state=DISABLED)
+                if is_running:
+                    self.combo_mode.configure(state=DISABLED)
 
-            # Стоп доступен только если бот бежит
             self.btn_stop.configure(state=NORMAL if is_running else DISABLED)
 
         self.master.after(0, _update)
 
     def log(self, message, level="INFO"):
-        """Этот метод передается внутрь бота"""
         ts = get_timestamp()
         self.master.after(0, lambda: self._write_log(ts, level, message))
 
@@ -156,12 +180,14 @@ class BotApp:
         t.configure(state=DISABLED)
 
     def take_screenshot(self):
-        # Простая реализация скриншота через драйвер бота
-        if self.bot.driver.device:
-            img = self.bot.driver.get_screenshot()
-            if img is not None:
-                if not os.path.exists("debug_screens"):
-                    os.makedirs("debug_screens")
-                fn = f"debug_screens/{get_timestamp().replace(':','-')}.png"
-                cv2.imwrite(fn, img)
-                self.log(f"Скрин сохранен: {fn}", "SUCCESS")
+        try:
+            if self.bot.driver.device:
+                img = self.bot.driver.get_screenshot()
+                if img is not None:
+                    if not os.path.exists("debug_screens"):
+                        os.makedirs("debug_screens")
+                    fn = f"debug_screens/{get_timestamp().replace(':','-')}.png"
+                    cv2.imwrite(fn, img)
+                    self.log(f"Скрин сохранен: {fn}", "SUCCESS")
+        except Exception as e:
+            self.log(f"Ошибка скриншота: {e}", "ERROR")
