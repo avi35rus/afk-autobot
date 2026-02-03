@@ -35,6 +35,10 @@ class AFKBot:
             "img": "ui_prompt_continue_auto.png",
             "thresh": 0.75,
         },
+        "ui_popup_infinite_close": {
+            "img": "ui_popup_infinite_close.png",
+            "thresh": 0.85,
+        },
     }
 
     POS_REGISTRY = {
@@ -134,6 +138,33 @@ class AFKBot:
                     # Обязательно удаляем ссылку на img, чтобы помочь сборщику мусора
                     del img
                     continue
+
+                close_pos = self.vision.find_template(
+                    img, "ui_popup_infinite_close", threshold=0.85
+                )
+
+                if close_pos:
+                    # ПРОВЕРКА: Не находимся ли мы в меню подготовки к бою?
+                    # Если мы видим кнопку "Start" (синюю), значит этот крестик закрывает окно боя.
+                    # Его трогать НЕЛЬЗЯ, его должна нажать сама задача.
+                    is_battle_prep = self.vision.find_template(
+                        img, "ui_button_start", threshold=0.7
+                    )
+
+                    if not is_battle_prep:
+                        self.log(
+                            "INTERCEPT: Обнаружено всплывающее окно. Закрываю...",
+                            "WARNING",
+                        )
+                        self.click(close_pos[0], close_pos[1], "CLOSE_POPUP")
+                        time.sleep(1.5)
+                        del img
+                        continue
+                    else:
+                        self.log(
+                            "DEBUG: Вижу крестик, но это окно боя. Пропускаю.", "INFO"
+                        )
+                        pass
 
                 if self.current_task:
                     self.current_task(img)

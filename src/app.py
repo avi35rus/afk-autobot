@@ -127,10 +127,10 @@ class BotApp:
     def on_mode_change(self, event):
         """Обработка смены режима в выпадающем списке"""
         selected = self.mode_var.get()
-        if selected == "Кампания (Manual)":
+        if selected == "Бой":
             self.bot.current_task = self.bot.task_push_campaign
             self.log("Режим изменен: Одиночные бои", "TASK")
-        elif selected == "Авто-пуш (Native)":
+        elif selected == "Авто-бой":
             self.bot.current_task = self.bot.task_auto_push
             self.log("Режим изменен: Нативный автобой", "TASK")
 
