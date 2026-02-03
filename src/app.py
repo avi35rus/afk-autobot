@@ -12,20 +12,24 @@ from src.bot import AFKBot
 class BotApp:
     def __init__(self, master):
         self.master = master
-        self._build_ui()
 
-        # Инициализируем бота
         self.bot = AFKBot(
             log_callback=self.log, on_status_change=self.update_buttons_state
         )
 
+        self.modes_map = {
+            "Бой": self.bot.task_push_campaign,
+            "Авто-бой": self.bot.task_auto_push,
+        }
+
+        self._build_ui()
         self.log("Интерфейс готов. Ожидание Engine...", "SUCCESS")
 
     def _build_ui(self):
         self.main_container = tb.Frame(self.master, padding=10)
         self.main_container.pack(fill=BOTH, expand=True)
 
-        # --- SIDEBAR ---
+        # --- SIDEBAR (ЛЕВАЯ ПАНЕЛЬ) ---
         self.sidebar = tb.Frame(self.main_container, width=200)
         self.sidebar.pack(side=LEFT, fill=Y, padx=(0, 10))
 
@@ -34,11 +38,14 @@ class BotApp:
             self.sidebar, text="АВТОМАТИЗАЦИЯ", font=("Helvetica", 10, "bold")
         ).pack(pady=(0, 5))
 
-        self.mode_var = tb.StringVar(value="Авто-бой")
+        default_mode = list(self.modes_map.keys())[1]
+        self.mode_var = tb.StringVar(value=default_mode)
+        self.bot.current_task = self.modes_map[default_mode]
+
         self.combo_mode = tb.Combobox(
             self.sidebar,
             textvariable=self.mode_var,
-            values=["Бой", "Авто-бой"],
+            values=list(self.modes_map.keys()),
             state="readonly",
             bootstyle="primary",
         )
@@ -96,7 +103,6 @@ class BotApp:
 
         tb.Separator(self.sidebar).pack(fill=X, pady=15)
 
-        # Скриншот
         tb.Button(
             self.sidebar,
             text="СКРИНШОТ",
@@ -105,17 +111,29 @@ class BotApp:
             command=self.take_screenshot,
         ).pack(pady=5)
 
-        # --- LOGS ---
-        self.console = tb.Labelframe(self.main_container, text=" Логи ", padding=10)
-        self.console.pack(side=RIGHT, fill=BOTH, expand=True)
-        self.log_widget = ScrolledText(self.console, autohide=True, height=20)
+        # --- LOGS (ПРАВАЯ ПАНЕЛЬ) ---
+        self.console_frame = tb.Labelframe(self.main_container, text="Логи")
+        self.console_frame.pack(side=RIGHT, fill=BOTH, expand=True)
+
+        self.log_widget = ScrolledText(self.console_frame, autohide=True, height=20)
         self.log_widget.pack(fill=BOTH, expand=True)
         self._setup_log_tags()
+
+        self.btn_clear = tb.Button(
+            self.console_frame,
+            text="Очистить",
+            bootstyle="secondary-outline",
+            command=self.clear_log,
+            padding=(5, 0),
+        )
+
+        self.btn_clear.place(relx=1.0, rely=1.0, x=-2, y=-2, anchor="se")
 
     def _setup_log_tags(self):
         t = self.log_widget.text
         t.configure(state=DISABLED, bg="#1e1e1e", fg="#d4d4d4", font=("Consolas", 10))
-        t.tag_config("TIMESTAMP", foreground="#666666")
+
+        t.tag_config("TIMESTAMP", foreground="#505050")
         t.tag_config("SUCCESS", foreground="#4ec9b0")
         t.tag_config("ERROR", foreground="#f44747")
         t.tag_config("WARNING", foreground="#ce9178")
@@ -124,30 +142,35 @@ class BotApp:
         t.tag_config("INTERCEPT", foreground="#d7ba7d")
         t.tag_config("DEBUG", foreground="#808080")
 
-    # --- ЛОГИКА ---
+    # --- ЛОГИКА UI ---
 
-    def on_mode_change(self, event):
-        """Обработка смены режима в выпадающем списке"""
-        selected = self.mode_var.get()
-        if selected == "Бой":
-            self.bot.current_task = self.bot.task_push_campaign
-            self.log("Режим изменен: Одиночные бои", "TASK")
-        elif selected == "Авто-бой":
-            self.bot.current_task = self.bot.task_auto_push
-            self.log("Режим изменен: Нативный автобой", "TASK")
+    def clear_log(self):
+        """Очистка текстового поля"""
+        t = self.log_widget.text
+        t.configure(state=NORMAL)
+        t.delete("1.0", END)
+        t.configure(state=DISABLED)
+
+    def on_mode_change(self):
+        selected_text = self.mode_var.get()
+        task_function = self.modes_map.get(selected_text)
+
+        if task_function:
+            self.bot.current_task = task_function
+            self.log(f"Режим изменен: {selected_text}", "TASK")
+        else:
+            self.log("Ошибка: выбран несуществующий режим", "ERROR")
 
     def on_start(self):
         self.btn_start.configure(state=DISABLED)
         self.btn_stop.configure(state=NORMAL)
-        self.combo_mode.configure(
-            state=DISABLED
-        )  # Блокируем выбор режима во время работы
+        self.combo_mode.configure(state=DISABLED)
         self.bot.start_loop()
 
     def on_stop(self):
         self.btn_start.configure(state=NORMAL)
         self.btn_stop.configure(state=DISABLED)
-        self.combo_mode.configure(state="readonly")  # Разблокируем
+        self.combo_mode.configure(state="readonly")
         self.bot.stop_loop()
 
     def update_buttons_state(self, is_connected, is_running):
