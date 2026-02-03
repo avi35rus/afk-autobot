@@ -1,3 +1,4 @@
+import gc
 import time
 import random
 from threading import Thread, Event, Lock
@@ -98,6 +99,8 @@ class AFKBot:
         self.log("Остановка...", "WARNING")
 
     def _main_loop(self):
+        loop_count = 0  # СЧЕТЧИК ЦИКЛОВ
+
         try:
             self.log("Загрузка ассетов...", "INFO")
             if not self._load_assets():
@@ -105,6 +108,14 @@ class AFKBot:
                 return
 
             while not self.stop_event.is_set():
+                # --- 1. ОЧИСТКА ПАМЯТИ (GC) ---
+                # Каждые 200 кадров (примерно раз в 2-3 минуты) принудительно чистим RAM
+                loop_count += 1
+                if loop_count % 200 == 0:
+                    gc.collect()
+                    # self.log("System: Очистка памяти (GC)", "INFO") # Можно раскомментить для дебага
+
+                # --- 2. ПОЛУЧЕНИЕ КАДРА ---
                 with self.device_lock:
                     if not self.driver.device:
                         time.sleep(1)
@@ -115,14 +126,23 @@ class AFKBot:
                     time.sleep(0.5)
                     continue
 
+                # --- 3. ЛОГИКА ---
+                # Магазин/Офферы (на случай если вылезут посреди ночи)
                 if self.vision.find_template(img, "ui_banner_anchor"):
                     self.log("МАГАЗИН: Обнаружен оффер", "WARNING")
                     self._quick_collect_free_gifts(img)
+                    # Обязательно удаляем ссылку на img, чтобы помочь сборщику мусора
+                    del img
                     continue
 
                 if self.current_task:
                     self.current_task(img)
 
+                # --- 4. ОСВОБОЖДЕНИЕ РЕСУРСОВ ---
+                # Явно удаляем картинку из памяти в конце цикла
+                del img
+
+                # Пауза, чтобы не грузить CPU на 100%
                 if self.stop_event.wait(0.01):
                     break
 
