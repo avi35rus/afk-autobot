@@ -9,35 +9,71 @@ from src.vision import Vision
 class AFKBot:
     """
     Класс, отвечающий за игровую логику.
+    Версия: Clean Release (Smart Cooldowns + Global Handlers)
     """
 
+    # --- РЕЕСТР НАВИГАЦИИ ---
+    # cd: время анимации перехода на экран (сек)
     NAV_REGISTRY = {
-        "ranhorn": {"img": "ranhorn_active.png", "x": 90, "y": 1835},
-        "forest": {"img": "forest_active.png", "x": 270, "y": 1835},
-        "campaign": {"img": "campaign_active.png", "x": 450, "y": 1835},
-        "expedition": {"img": "expedition_active.png", "x": 630, "y": 1835},
-        "heroes": {"img": "heroes_active.png", "x": 810, "y": 1835},
-        "guild": {"img": "guild_active.png", "x": 990, "y": 1835},
+        "ranhorn": {"img": "ranhorn_active.png", "x": 90, "y": 1835, "cd": 5.0},
+        "forest": {"img": "forest_active.png", "x": 270, "y": 1835, "cd": 5.0},
+        "campaign": {"img": "campaign_active.png", "x": 450, "y": 1835, "cd": 5.0},
+        "expedition": {"img": "expedition_active.png", "x": 630, "y": 1835, "cd": 5.0},
+        "heroes": {"img": "heroes_active.png", "x": 810, "y": 1835, "cd": 4.0},
+        "guild": {"img": "guild_active.png", "x": 990, "y": 1835, "cd": 5.0},
     }
 
+    # --- РЕЕСТР БОЯ ---
+    # cd: минимальная пауза между нажатиями (защита от спама)
     COMBAT_REGISTRY = {
-        "ui_banner_anchor": {"img": "ui_banner_anchor.png", "thresh": 0.90},
-        "ui_button_gift": {"img": "ui_button_gift.png", "thresh": 0.95},
-        "ui_button_start": {"img": "ui_button_start.png", "thresh": 0.72},
-        "ui_button_battle": {"img": "ui_button_battle.png", "thresh": 0.85},
-        "ui_button_battle_auto": {"img": "ui_button_battle_auto.png", "thresh": 0.85},
-        "ui_button_confirm": {"img": "ui_button_confirm.png", "thresh": 0.85},
-        "ui_button_confirm_auto": {"img": "ui_button_confirm_auto.png", "thresh": 0.85},
-        "ui_button_next": {"img": "ui_button_next.png", "thresh": 0.85},
-        "ui_button_retry": {"img": "ui_button_retry.png", "thresh": 0.85},
-        "ui_prompt_continue": {"img": "ui_prompt_continue.png", "thresh": 0.75},
+        # Основные кнопки
+        "ui_button_start": {
+            "img": "ui_button_start.png",
+            "thresh": 0.72,
+            "cd": 4.0,
+        },  # Долго
+        "ui_button_battle": {"img": "ui_button_battle.png", "thresh": 0.85, "cd": 2.0},
+        "ui_button_battle_auto": {
+            "img": "ui_button_battle_auto.png",
+            "thresh": 0.85,
+            "cd": 5.0,
+        },
+        # Результаты боя
+        "ui_button_next": {
+            "img": "ui_button_next.png",
+            "thresh": 0.85,
+            "cd": 1.0,
+        },  # Быстро
+        "ui_button_retry": {"img": "ui_button_retry.png", "thresh": 0.85, "cd": 3.0},
+        "ui_button_confirm": {
+            "img": "ui_button_confirm.png",
+            "thresh": 0.85,
+            "cd": 1.5,
+        },
+        "ui_button_confirm_auto": {
+            "img": "ui_button_confirm_auto.png",
+            "thresh": 0.85,
+            "cd": 1.5,
+        },
+        # Промпты (Level up)
+        "ui_prompt_continue": {
+            "img": "ui_prompt_continue.png",
+            "thresh": 0.75,
+            "cd": 1.0,
+        },
         "ui_prompt_continue_auto": {
             "img": "ui_prompt_continue_auto.png",
             "thresh": 0.75,
+            "cd": 1.0,
         },
+        # Глобальные элементы
+        "ui_banner_anchor": {"img": "ui_banner_anchor.png", "thresh": 0.90, "cd": 5.0},
+        "ui_button_gift": {"img": "ui_button_gift.png", "thresh": 0.95, "cd": 0.5},
+        # Крестик (Дейлики / Реклама)
         "ui_popup_infinite_close": {
             "img": "ui_popup_infinite_close.png",
             "thresh": 0.85,
+            "cd": 5.0,
         },
     }
 
@@ -55,15 +91,13 @@ class AFKBot:
         self.worker_thread = None
         self.device_lock = Lock()
         self.click_history = {}
-
         self.last_click_time = {}
 
-        # ПЕРЕКЛЮЧИЛ НА НОВУЮ ТАСКУ ДЛЯ ТЕСТА
         self.current_task = self.task_auto_push
-
         Thread(target=self._connection_manager, daemon=True).start()
 
-    # --- МЕНЕДЖЕР СВЯЗИ (без изменений) ---
+    # --- СИСТЕМА (СВЯЗЬ И ПОТОКИ) ---
+
     def _connection_manager(self):
         while True:
             is_running = self.worker_thread and self.worker_thread.is_alive()
@@ -95,31 +129,29 @@ class AFKBot:
         self.stop_event.clear()
         self.worker_thread = Thread(target=self._main_loop, daemon=True)
         self.worker_thread.start()
-
         self.log("Бот запущен", "SUCCESS")
 
     def stop_loop(self):
         self.stop_event.set()
         self.log("Остановка...", "WARNING")
 
-    def _main_loop(self):
-        loop_count = 0  # СЧЕТЧИК ЦИКЛОВ
+    # --- ГЛАВНЫЙ ЦИКЛ (BRAIN) ---
 
+    def _main_loop(self):
+        loop_count = 0
         try:
             self.log("Загрузка ассетов...", "INFO")
             if not self._load_assets():
-                self.log("Критическая ошибка: не все ассеты загружены", "ERROR")
+                self.log("Ошибка загрузки ассетов", "ERROR")
                 return
 
             while not self.stop_event.is_set():
-                # --- 1. ОЧИСТКА ПАМЯТИ (GC) ---
-                # Каждые 200 кадров (примерно раз в 2-3 минуты) принудительно чистим RAM
+                # 1. GC (Чистим память раз в ~2 минуты)
                 loop_count += 1
                 if loop_count % 200 == 0:
                     gc.collect()
-                    # self.log("System: Очистка памяти (GC)", "INFO") # Можно раскомментить для дебага
 
-                # --- 2. ПОЛУЧЕНИЕ КАДРА ---
+                # 2. Скриншот
                 with self.device_lock:
                     if not self.driver.device:
                         time.sleep(1)
@@ -130,67 +162,63 @@ class AFKBot:
                     time.sleep(0.5)
                     continue
 
-                # --- 3. ЛОГИКА ---
-                # Магазин/Офферы (на случай если вылезут посреди ночи)
+                # --- 3. ГЛОБАЛЬНЫЕ ПЕРЕХВАТЧИКИ ---
+
+                # А) Магазин (Офферы с таймером)
                 if self.vision.find_template(img, "ui_banner_anchor"):
                     self.log("МАГАЗИН: Обнаружен оффер", "WARNING")
                     self._quick_collect_free_gifts(img)
-                    # Обязательно удаляем ссылку на img, чтобы помочь сборщику мусора
                     del img
                     continue
 
+                # Б) Всплывающие окна (Реклама / Дейлики / Мусор)
                 close_pos = self.vision.find_template(
                     img, "ui_popup_infinite_close", threshold=0.85
                 )
 
                 if close_pos:
-                    # ПРОВЕРКА: Не находимся ли мы в меню подготовки к бою?
-                    # Если мы видим кнопку "Start" (синюю), значит этот крестик закрывает окно боя.
-                    # Его трогать НЕЛЬЗЯ, его должна нажать сама задача.
                     is_battle_prep = self.vision.find_template(
                         img, "ui_button_start", threshold=0.7
                     )
+                    last_start = self.last_click_time.get("ui_button_start", 0)
 
-                    if not is_battle_prep:
+                    # Условие: Нет кнопки старт И мы не начинали бой последние 5 секунд
+                    if not is_battle_prep and (time.time() - last_start > 5.0):
                         self.log(
-                            "INTERCEPT: Обнаружено всплывающее окно. Закрываю...",
-                            "WARNING",
+                            "Обнаружено всплывающее окно. Закрываю...", "INTERCEPT"
                         )
                         self.click(close_pos[0], close_pos[1], "CLOSE_POPUP")
+                        self.last_click_time["ui_popup_infinite_close"] = time.time()
                         time.sleep(1.5)
                         del img
                         continue
-                    else:
-                        self.log(
-                            "DEBUG: Вижу крестик, но это окно боя. Пропускаю.", "INFO"
-                        )
-                        pass
+                    # else:
+                    #     self.log("Вижу крестик, но это окно боя. Пропускаю.", "DEBUG")
+                    #     pass
 
+                # --- 4. ВЫПОЛНЕНИЕ ЗАДАЧИ ---
                 if self.current_task:
                     self.current_task(img)
 
-                # --- 4. ОСВОБОЖДЕНИЕ РЕСУРСОВ ---
-                # Явно удаляем картинку из памяти в конце цикла
                 del img
-
-                # Пауза, чтобы не грузить CPU на 100%
                 if self.stop_event.wait(0.01):
                     break
 
         except Exception as e:
-            self.log(f"Ошибка в главном цикле: {e}", "ERROR")
+            self.log(f"Ошибка в цикле: {e}", "ERROR")
             import traceback
 
             traceback.print_exc()
         finally:
             self.log("Бот остановлен", "INFO")
 
-    # --- ЗАДАЧИ ---
+    # --- ЗАДАЧИ (TASKS) ---
 
     def task_push_campaign(self, img):
         state = self._get_state(img)
         if state in self.NAV_REGISTRY and state != "campaign":
-            self.log(f"Навигация: идем в CAMPAIGN", "TASK")
+            self.log(f"Навигация: идем в CAMPAIGN", "DEBUG")
+
             self.navigate("campaign")
             return
 
@@ -207,7 +235,6 @@ class AFKBot:
     def task_auto_push(self, img):
         state = self._get_state(img)
         if state in self.NAV_REGISTRY and state != "campaign":
-            self.log(f"Навигация: идем в CAMPAIGN", "TASK")
             self.navigate("campaign")
             return
 
@@ -222,10 +249,9 @@ class AFKBot:
             "ui_button_confirm",
             "ui_button_confirm_auto",
         ]
-
         self._execute_combat_sequence(img, priority)
 
-    # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ (без изменений) ---
+    # --- ЯДРО ЛОГИКИ (SMART ENGINE) ---
 
     def _execute_combat_sequence(self, img, priority_list):
         current_time = time.time()
@@ -235,21 +261,39 @@ class AFKBot:
             if not params:
                 continue
 
-            # --- 1. ПРОВЕРКА КУЛДАУНА (ЖЕСТКИЕ 4 СЕКУНДЫ) ---
+            # Умный кулдаун (берем из реестра, дефолт 1.0 сек)
             last_click = self.last_click_time.get(name, 0)
+            cooldown = params.get("cd", 1.0)
 
-            # Если с момента последнего клика прошло меньше 4 сек -> пропускаем
-            if current_time - last_click < 4.0:
+            if current_time - last_click < cooldown:
                 continue
 
-            # --- 2. ПОИСК И КЛИК ---
             pos = self.vision.find_template(img, name, threshold=params["thresh"])
             if pos:
                 self.click(pos[0], pos[1], name.upper())
-                # Запоминаем время клика
                 self.last_click_time[name] = current_time
                 return True
         return False
+
+    def navigate(self, target):
+        btn = self.NAV_REGISTRY.get(target)
+        if not btn:
+            return
+
+        current_time = time.time()
+        last_click = self.last_click_time.get(target, 0)
+
+        # Кулдаун для навигации (защита от спама кликов во время переходов)
+        cooldown = btn.get("cd", 2.0)
+
+        if current_time - last_click < cooldown:
+            return
+
+        self.log(f"Навигация: переход в {target.upper()}", "INFO")
+        self.click(btn["x"], btn["y"], target.upper())
+        self.last_click_time[target] = current_time
+
+    # --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
 
     def _quick_collect_free_gifts(self, img):
         gift_positions = self.vision.find_all_templates(
@@ -266,11 +310,6 @@ class AFKBot:
         self.click_static("global_close_zone")
         self.click_history.clear()
         time.sleep(0.8)
-
-    def navigate(self, target):
-        btn = self.NAV_REGISTRY.get(target)
-        if btn:
-            self.click(btn["x"], btn["y"], target.upper())
 
     def click_static(self, pos_name):
         coords = self.POS_REGISTRY.get(pos_name)

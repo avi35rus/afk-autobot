@@ -120,7 +120,9 @@ class BotApp:
         t.tag_config("ERROR", foreground="#f44747")
         t.tag_config("WARNING", foreground="#ce9178")
         t.tag_config("INFO", foreground="#569cd6")
-        t.tag_config("TASK", foreground="#c586c0")  # Цвет для смены задач
+        t.tag_config("TASK", foreground="#c586c0")
+        t.tag_config("INTERCEPT", foreground="#d7ba7d")
+        t.tag_config("DEBUG", foreground="#808080")
 
     # --- ЛОГИКА ---
 
